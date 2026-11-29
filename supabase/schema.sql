@@ -27,6 +27,8 @@ create table if not exists public.profiles (
   role           public.app_role not null default 'teacher',
   phone          text,
   assigned_class text,
+  public_title   text not null default '',
+  qualification  text not null default '',
   is_active      boolean not null default true,
   created_at     timestamptz not null default now()
 );
@@ -50,6 +52,7 @@ create table if not exists public.site_settings (
   highlights        jsonb not null default '[]'::jsonb,   -- [{ "title": "", "description": "", "icon": "" }]
   academics         jsonb not null default '[]'::jsonb,   -- [{ "level": "", "classes": "", "description": "" }]
   gallery_images    jsonb not null default '[]'::jsonb,   -- [{ "url": "", "caption": "" }]
+  public_content    jsonb not null default '{}'::jsonb,
   updated_at        timestamptz not null default now()
 );
 
@@ -70,6 +73,9 @@ create table if not exists public.admission_enquiries (
   parent_name     text not null check (char_length(parent_name) between 2 and 120),
   phone           text not null check (phone ~ '^[0-9+\- ]{10,15}$'),
   village_address text not null check (char_length(village_address) between 3 and 300),
+  email           text,
+  academic_year   text,
+  message         text,
   status          public.enquiry_status not null default 'new',
   created_at      timestamptz not null default now()
 );
@@ -261,46 +267,35 @@ insert into public.site_settings (
 ) values (
   1,
   'Balchand P P Public School',
-  'Nurturing curious minds and caring hearts since our founding in Kukuripur, Bhatpara.',
+  'Classes from Nursery to Class 8 in Kukuripur, Muhammadabad Gohna.',
   true,
-  '+91 90000 00000',
-  '919000000000',
-  'info@balchandpppublicschool.in',
-  'Kukuripur, Bhatpara, Muhammadabad Gohna, Uttar Pradesh 276405',
-  'Mon – Sat: 8:00 AM – 1:30 PM',
-  'Shri Rajesh Kumar',
-  'Education is the foundation of a bright future. At Balchand P P Public School, we blend strong academics with values, discipline and creativity so every child can grow into a confident, responsible citizen.',
   '',
-  'Balchand P P Public School is a community school serving the families of Kukuripur and surrounding villages. We focus on activity-based learning, English and Hindi communication, moral values and a safe, joyful environment from Nursery to Class 8.',
+  '',
+  '',
+  '392Q+XH9, Kukuripur, Bhatpara, Muhammadabad Gohna, Uttar Pradesh 276405',
+  'Monday–Saturday, 8:00 AM–1:30 PM',
+  '',
+  '',
+  '',
+  'Balchand P P Public School is located in Kukuripur, Bhatpara, Muhammadabad Gohna, and offers classes from Nursery to Class 8.',
   '',
   '[
-    {"title":"Experienced Teachers","description":"Dedicated, trained teachers who know every child by name.","icon":"GraduationCap"},
-    {"title":"Safe Campus","description":"Secure premises with supervised entry and exit for every student.","icon":"ShieldCheck"},
-    {"title":"Activity Based Learning","description":"Art, music, sports and science projects in every term.","icon":"Palette"},
-    {"title":"Value Education","description":"Discipline, respect and teamwork built into the daily routine.","icon":"HeartHandshake"}
+    {"title":"Nursery to Class 8","description":"A learning journey from early years through middle school.","icon":"GraduationCap"},
+    {"title":"Disciplined campus","description":"A structured school day supports regular learning.","icon":"ShieldCheck"},
+    {"title":"Affordable rural education","description":"Learning opportunities close to home in the local community.","icon":"HeartHandshake"}
   ]'::jsonb,
   '[
-    {"level":"Pre-Primary","classes":"Nursery, LKG, UKG","description":"Play-way methods to build language, numbers and social skills."},
-    {"level":"Primary","classes":"Class 1 – Class 5","description":"Strong foundations in English, Hindi, Mathematics, EVS and computers."},
-    {"level":"Middle","classes":"Class 6 – Class 8","description":"Concept-focused teaching with science labs, projects and regular assessments."}
+    {"level":"Pre-Primary","classes":"Nursery, LKG, UKG","description":"Early learning across Nursery, LKG and UKG."},
+    {"level":"Primary","classes":"Class 1 – Class 5","description":"Primary classes from Class 1 to Class 5."},
+    {"level":"Middle","classes":"Class 6 – Class 8","description":"Middle-school classes from Class 6 to Class 8."}
   ]'::jsonb,
-  '[
-    {"url":"","caption":"Morning assembly"},
-    {"url":"","caption":"Annual sports day"},
-    {"url":"","caption":"Science exhibition"}
-  ]'::jsonb
+  '[]'::jsonb
 )
 on conflict (id) do nothing;
 
 insert into public.notices (title, category, content, is_pinned, is_active) values
-  ('Admissions Open for Session 2027-28', 'admission',
-   'Online enquiries are now open for Nursery to Class 8. Submit the enquiry form on the website or contact the school office.', true, true),
-  ('Half-Day on Saturday for Parent-Teacher Meeting', 'event',
-   'Parent-Teacher Meeting will be held on Saturday. School closes at 1:30 PM on that day.', false, true),
-  ('Winter Holiday Notice', 'holiday',
-   'The school will remain closed from 25 December to 1 January. Regular classes resume on 2 January.', false, true),
-  ('Half-Yearly Examination Schedule', 'exam',
-   'Half-yearly examinations begin next month. The detailed timetable will be shared with students in class.', false, true);
+  ('Admissions Open', 'admission',
+   'Enquiries are welcome for Nursery to Class 8. Submit the website enquiry form or contact the school office for current class availability.', true, true);
 
 -- ===========================================================================
 -- STAGE 2: Classes, students, attendance
@@ -685,3 +680,52 @@ revoke insert, update, delete on public.fee_payments from anon, authenticated;
 grant usage, select on sequence public.fee_invoice_seq, public.fee_receipt_seq to authenticated;
 revoke all on function public.record_fee_payment(uuid, numeric, text, text, date) from public;
 grant execute on function public.record_fee_payment(uuid, numeric, text, text, date) to authenticated;
+
+-- ===========================================================================
+-- PUBLIC WEBSITE: Supabase-backed faculty, settings and admission enquiries
+-- ===========================================================================
+alter table public.profiles
+  add column if not exists public_title text not null default '',
+  add column if not exists qualification text not null default '';
+
+alter table public.site_settings
+  add column if not exists public_content jsonb not null default '{}'::jsonb;
+
+alter table public.admission_enquiries
+  add column if not exists email text,
+  add column if not exists academic_year text,
+  add column if not exists message text;
+
+drop policy if exists profiles_public_faculty_read on public.profiles;
+create policy profiles_public_faculty_read on public.profiles
+  for select to anon
+  using (is_active and role in ('teacher', 'principal'));
+
+revoke all on public.profiles from anon;
+grant select (id, full_name, role, assigned_class, public_title, qualification, is_active)
+  on public.profiles to anon;
+grant insert on public.admission_enquiries to anon, authenticated;
+
+-- Replace only the original example values; leave staff-entered settings intact.
+update public.site_settings
+set hero_subtitle = 'Classes from Nursery to Class 8 in Kukuripur, Muhammadabad Gohna.',
+    phone = '',
+    whatsapp = '',
+    email = '',
+    address = '392Q+XH9, Kukuripur, Bhatpara, Muhammadabad Gohna, Uttar Pradesh 276405',
+    timings = 'Monday–Saturday, 8:00 AM–1:30 PM',
+    principal_name = '',
+    principal_message = '',
+    about_text = 'Balchand P P Public School is located in Kukuripur, Bhatpara, Muhammadabad Gohna, and offers classes from Nursery to Class 8.',
+    highlights = '[
+      {"title":"Nursery to Class 8","description":"A learning journey from early years through middle school."},
+      {"title":"Disciplined campus","description":"A structured school day supports regular learning."},
+      {"title":"Affordable rural education","description":"Learning opportunities close to home in the local community."}
+    ]'::jsonb,
+    academics = '[
+      {"level":"Pre-Primary","classes":"Nursery, LKG, UKG","description":"Early learning across Nursery, LKG and UKG."},
+      {"level":"Primary","classes":"Class 1 – Class 5","description":"Primary classes from Class 1 to Class 5."},
+      {"level":"Middle","classes":"Class 6 – Class 8","description":"Middle-school classes from Class 6 to Class 8."}
+    ]'::jsonb,
+    gallery_images = '[]'::jsonb
+where id = 1 and phone = '+91 90000 00000' and whatsapp = '919000000000';
