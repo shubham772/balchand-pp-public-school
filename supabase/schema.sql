@@ -84,20 +84,41 @@ create index if not exists notices_active_idx on public.notices (is_active, is_p
 create index if not exists enquiries_status_idx on public.admission_enquiries (status, created_at desc);
 
 -- ---------------------------------------------------------------------------
--- Helper functions (SECURITY DEFINER avoids RLS recursion on profiles)
+-- Private helpers keep SECURITY DEFINER logic out of the exposed RPC schema.
 -- ---------------------------------------------------------------------------
-create or replace function public.current_role_name()
+create schema if not exists private;
+revoke all on schema private from public, anon;
+grant usage on schema private to authenticated;
+
+create or replace function private.current_role_name()
 returns public.app_role
 language sql stable security definer set search_path = public
 as $$
   select role from public.profiles where id = auth.uid() and is_active
 $$;
 
-create or replace function public.is_staff()
+create or replace function private.is_staff()
 returns boolean
 language sql stable security definer set search_path = public
 as $$
-  select coalesce(public.current_role_name() in ('admin', 'principal'), false)
+  select coalesce(private.current_role_name() in ('admin', 'principal'), false)
+$$;
+
+revoke all on function private.current_role_name(), private.is_staff() from public, anon;
+grant execute on function private.current_role_name(), private.is_staff() to authenticated;
+
+create or replace function public.current_role_name()
+returns public.app_role
+language sql stable security invoker set search_path = public
+as $$
+  select private.current_role_name()
+$$;
+
+create or replace function public.is_staff()
+returns boolean
+language sql stable security invoker set search_path = public
+as $$
+  select private.is_staff()
 $$;
 
 -- ---------------------------------------------------------------------------
@@ -145,7 +166,7 @@ create trigger profiles_guard
 
 -- Keep site_settings.updated_at fresh
 create or replace function public.touch_updated_at()
-returns trigger language plpgsql as $$
+returns trigger language plpgsql set search_path = public as $$
 begin
   new.updated_at = now();
   return new;
@@ -169,13 +190,13 @@ alter table public.admission_enquiries enable row level security;
 drop policy if exists profiles_self_read on public.profiles;
 create policy profiles_self_read on public.profiles
   for select to authenticated
-  using (id = auth.uid() or public.is_staff());
+  using (id = (select auth.uid()) or public.is_staff());
 
 drop policy if exists profiles_self_update on public.profiles;
 create policy profiles_self_update on public.profiles
   for update to authenticated
-  using (id = auth.uid() or public.is_staff())
-  with check (id = auth.uid() or public.is_staff());
+  using (id = (select auth.uid()) or public.is_staff())
+  with check (id = (select auth.uid()) or public.is_staff());
 
 drop policy if exists profiles_staff_insert on public.profiles;
 create policy profiles_staff_insert on public.profiles
@@ -255,7 +276,7 @@ grant insert on public.admission_enquiries to anon, authenticated;
 grant select, insert, update, delete on public.profiles, public.notices,
   public.admission_enquiries to authenticated;
 grant update on public.site_settings to authenticated;
-grant execute on function public.current_role_name(), public.is_staff() to anon, authenticated;
+grant execute on function public.current_role_name(), public.is_staff() to authenticated;
 
 -- ---------------------------------------------------------------------------
 -- Seed data: Balchand P P Public School
@@ -339,14 +360,24 @@ create table if not exists public.classes (
 );
 
 -- True when the caller is the class teacher of the given class
-create or replace function public.is_class_teacher(p_class_id uuid)
+create or replace function private.is_class_teacher(p_class_id uuid)
 returns boolean
 language sql stable security definer set search_path = public
 as $$
   select exists (
     select 1 from public.classes c
     where c.id = p_class_id and c.class_teacher_id = auth.uid()
-  ) and public.current_role_name() = 'teacher'
+  ) and private.current_role_name() = 'teacher'
+$$;
+
+revoke all on function private.is_class_teacher(uuid) from public, anon;
+grant execute on function private.is_class_teacher(uuid) to authenticated;
+
+create or replace function public.is_class_teacher(p_class_id uuid)
+returns boolean
+language sql stable security invoker set search_path = public
+as $$
+  select private.is_class_teacher(p_class_id)
 $$;
 
 create sequence if not exists public.admission_seq;
@@ -391,7 +422,9 @@ create table if not exists public.teacher_attendance (
 );
 
 create index if not exists students_class_idx on public.students (class_id, status);
+create index if not exists classes_class_teacher_idx on public.classes (class_teacher_id);
 create index if not exists student_att_class_date_idx on public.student_attendance (class_id, date);
+create index if not exists student_att_marked_by_idx on public.student_attendance (marked_by);
 create index if not exists teacher_att_date_idx on public.teacher_attendance (date);
 
 -- Auto-generate admission numbers like BPPS/2026/0001 when not supplied
@@ -447,48 +480,61 @@ drop policy if exists classes_read on public.classes;
 create policy classes_read on public.classes for select to authenticated
   using (public.current_role_name() is not null);
 drop policy if exists classes_staff_write on public.classes;
-create policy classes_staff_write on public.classes for all to authenticated
+drop policy if exists classes_staff_insert on public.classes;
+create policy classes_staff_insert on public.classes for insert to authenticated
+  with check (public.is_staff());
+drop policy if exists classes_staff_update on public.classes;
+create policy classes_staff_update on public.classes for update to authenticated
   using (public.is_staff()) with check (public.is_staff());
+drop policy if exists classes_staff_delete on public.classes;
+create policy classes_staff_delete on public.classes for delete to authenticated
+  using (public.is_staff());
 
--- students: any active user reads; admin/principal/teacher add & edit; staff deletes
+-- Students are readable by active staff; admin and principal manage the directory.
 drop policy if exists students_read on public.students;
 create policy students_read on public.students for select to authenticated
   using (public.current_role_name() is not null);
 drop policy if exists students_insert on public.students;
 create policy students_insert on public.students for insert to authenticated
-  with check (public.current_role_name() in ('admin','principal','teacher'));
+  with check (public.is_staff());
 drop policy if exists students_update on public.students;
 create policy students_update on public.students for update to authenticated
-  using (public.current_role_name() in ('admin','principal','teacher'))
-  with check (public.current_role_name() in ('admin','principal','teacher'));
+  using (public.is_staff())
+  with check (public.is_staff());
 drop policy if exists students_staff_delete on public.students;
 create policy students_staff_delete on public.students for delete to authenticated
   using (public.is_staff());
 
--- student_attendance: staff all; class teacher reads and writes own class
+-- Staff manage all attendance; teachers can read and write attendance for their class.
 drop policy if exists stu_att_staff_all on public.student_attendance;
-create policy stu_att_staff_all on public.student_attendance for all to authenticated
-  using (public.is_staff()) with check (public.is_staff());
 drop policy if exists stu_att_teacher_read on public.student_attendance;
 create policy stu_att_teacher_read on public.student_attendance for select to authenticated
-  using (public.is_class_teacher(class_id));
+  using (public.is_staff() or public.is_class_teacher(class_id));
 drop policy if exists stu_att_teacher_insert on public.student_attendance;
 create policy stu_att_teacher_insert on public.student_attendance for insert to authenticated
-  with check (public.is_class_teacher(class_id));
+  with check (public.is_staff() or public.is_class_teacher(class_id));
 drop policy if exists stu_att_teacher_update on public.student_attendance;
 create policy stu_att_teacher_update on public.student_attendance for update to authenticated
-  using (public.is_class_teacher(class_id)) with check (public.is_class_teacher(class_id));
+  using (public.is_staff() or public.is_class_teacher(class_id))
+  with check (public.is_staff() or public.is_class_teacher(class_id));
+drop policy if exists stu_att_staff_delete on public.student_attendance;
+create policy stu_att_staff_delete on public.student_attendance for delete to authenticated
+  using (public.is_staff());
 
--- teacher_attendance: staff all; each user reads and inserts own row only
+-- Staff manage all attendance; each teacher can read and insert their own row.
 drop policy if exists tch_att_staff_all on public.teacher_attendance;
-create policy tch_att_staff_all on public.teacher_attendance for all to authenticated
-  using (public.is_staff()) with check (public.is_staff());
 drop policy if exists tch_att_self_read on public.teacher_attendance;
 create policy tch_att_self_read on public.teacher_attendance for select to authenticated
-  using (teacher_id = auth.uid());
+  using (public.is_staff() or teacher_id = (select auth.uid()));
 drop policy if exists tch_att_self_insert on public.teacher_attendance;
 create policy tch_att_self_insert on public.teacher_attendance for insert to authenticated
-  with check (teacher_id = auth.uid());
+  with check (public.is_staff() or teacher_id = (select auth.uid()));
+drop policy if exists tch_att_staff_update on public.teacher_attendance;
+create policy tch_att_staff_update on public.teacher_attendance for update to authenticated
+  using (public.is_staff()) with check (public.is_staff());
+drop policy if exists tch_att_staff_delete on public.teacher_attendance;
+create policy tch_att_staff_delete on public.teacher_attendance for delete to authenticated
+  using (public.is_staff());
 
 -- ---------------------------------------------------------------------------
 -- Grants
@@ -564,6 +610,8 @@ create index if not exists fee_invoices_student_month_idx on public.fee_invoices
 create index if not exists fee_invoices_due_status_idx on public.fee_invoices (due_date, status);
 create index if not exists fee_payments_date_idx on public.fee_payments (payment_date desc);
 create index if not exists fee_payments_invoice_idx on public.fee_payments (invoice_id, payment_date desc);
+create index if not exists fee_payments_student_idx on public.fee_payments (student_id);
+create index if not exists fee_payments_collector_idx on public.fee_payments (collected_by);
 
 create or replace function public.assign_fee_invoice_no()
 returns trigger language plpgsql security definer set search_path = public
@@ -729,3 +777,36 @@ set hero_subtitle = 'Classes from Nursery to Class 8 in Kukuripur, Muhammadabad 
     ]'::jsonb,
     gallery_images = '[]'::jsonb
 where id = 1 and phone = '+91 90000 00000' and whatsapp = '919000000000';
+
+-- ===========================================================================
+-- LEAST-PRIVILEGE HARDENING AND FOREIGN-KEY INDEXES
+-- ===========================================================================
+create index if not exists classes_class_teacher_idx on public.classes (class_teacher_id);
+create index if not exists student_att_marked_by_idx on public.student_attendance (marked_by);
+create index if not exists fee_payments_student_idx on public.fee_payments (student_id);
+create index if not exists fee_payments_collector_idx on public.fee_payments (collected_by);
+
+alter function public.touch_updated_at() set search_path = public;
+
+revoke all on function public.assign_admission_no() from public, anon, authenticated;
+revoke all on function public.assign_fee_invoice_no() from public, anon, authenticated;
+revoke all on function public.assign_fee_receipt_no() from public, anon, authenticated;
+revoke all on function public.guard_profile_changes() from public, anon, authenticated;
+revoke all on function public.handle_new_user() from public, anon, authenticated;
+revoke all on function public.stamp_actor() from public, anon, authenticated;
+revoke all on function public.touch_updated_at() from public, anon, authenticated;
+revoke all on function public.current_role_name() from public, anon;
+revoke all on function public.is_staff() from public, anon;
+revoke all on function public.is_class_teacher(uuid) from public, anon;
+revoke all on function public.record_fee_payment(uuid, numeric, text, text, date) from public, anon;
+grant execute on function public.current_role_name(), public.is_staff(),
+  public.is_class_teacher(uuid), public.record_fee_payment(uuid, numeric, text, text, date)
+  to authenticated;
+
+do $$
+begin
+  if to_regprocedure('public.rls_auto_enable()') is not null then
+    execute 'revoke all on function public.rls_auto_enable() from public, anon, authenticated';
+  end if;
+end;
+$$;

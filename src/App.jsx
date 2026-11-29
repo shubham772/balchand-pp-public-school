@@ -132,6 +132,7 @@ function App() {
           <div className="nav-label nav-spacer">ATTENDANCE</div>
           <NavLink href="/dashboard/attendance/students" active={page === 'student-attendance'}>Student roll call</NavLink>
           <NavLink href="/dashboard/attendance/teachers" active={page === 'teacher-attendance'}>Teacher attendance</NavLink>
+          <NavLink href="/" active={false}>View school website</NavLink>
         </nav>
         <div className="sidebar-bottom">
           <div className="user-chip"><span className="avatar">{(profile.full_name || 'S')[0].toUpperCase()}</span>
@@ -144,7 +145,7 @@ function App() {
         {!allowed ? <Notice tone="error">Only admin and principal accounts can access finance, staff management, and the website CMS.</Notice>
           : page === 'cms' ? <Suspense fallback={<div className="loading-line">Loading website CMS…</div>}><PublicCms supabase={supabase} /></Suspense>
             : page === 'staff' ? <StaffManager profile={profile} />
-            : page === 'students' ? <StudentDirectory />
+            : page === 'students' ? <StudentDirectory profile={profile} />
               : page === 'student-attendance' ? <StudentAttendance profile={profile} />
                 : page === 'teacher-attendance' ? <TeacherAttendance profile={profile} />
                   : page === 'fee-schedule' ? <FeeSchedule />
@@ -185,6 +186,7 @@ function Login({ onLogin, error }) {
         {error && <Notice tone="error">{error}</Notice>}
         <button className="button primary wide" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
       </form>
+      <a className="button secondary wide" href="/">← Go to school website</a>
     </section>
   </main>
 }
@@ -217,7 +219,7 @@ function Overview({ profile, canManage }) {
       supabase.from('student_attendance').select('id', { count: 'exact', head: true }).eq('date', today).in('status', ['present', 'late']),
       supabase.from('teacher_attendance').select('id', { count: 'exact', head: true }).eq('date', today).in('status', ['present', 'half_day']),
       supabase.from('fee_payments').select('amount_paid').gte('payment_date', monthRangeForNow.from).lte('payment_date', today),
-      supabase.from('fee_invoices').select('due_amount').gt('due_amount', 0).gte('due_date', monthRangeForNow.from).lte('due_date', monthRangeForNow.to),
+      supabase.from('fee_invoices').select('due_amount').gt('due_amount', 0),
       supabase.from('admission_enquiries').select('id, student_name, applying_class, parent_name, status, created_at').order('created_at', { ascending: false }).limit(5),
     ])
     for (const result of [active, present, staff, payments, dues, enquiries]) checked(result)
@@ -249,7 +251,7 @@ function Overview({ profile, canManage }) {
     </section>}
     <div className="overview-grid">
       {canManage && <QuickLink href="/dashboard/staff" icon="01" title="Staff & teachers" detail="Provision staff profiles and assign class teachers" />}
-      <QuickLink href="/dashboard/students" icon="02" title="Student directory" detail="Find, update, import or export student records" />
+      <QuickLink href="/dashboard/students" icon="02" title="Student directory" detail="Find, maintain, import or export student records" />
       <QuickLink href="/dashboard/attendance/students" icon="03" title="Student roll call" detail="Take class attendance and review monthly summaries" />
       <QuickLink href="/dashboard/attendance/teachers" icon="04" title="Teacher attendance" detail="Record check-ins and review staff attendance" />
       {canManage && <QuickLink href="/dashboard/fees/schedule" icon="05" title="Fee schedule" detail="Set class fees and generate monthly invoices" />}
@@ -376,7 +378,8 @@ function StaffManager({ profile }) {
   </>
 }
 
-function StudentDirectory() {
+function StudentDirectory({ profile }) {
+  const canEdit = staffRoles.includes(profile.role)
   const emptyForm = { full_name: '', father_name: '', mother_name: '', dob: '', gender: '', class_id: '', roll_no: '', parent_phone: '', village_address: '', status: 'active', admission_date: todayISO() }
   const [form, setForm] = useState(emptyForm)
   const [editing, setEditing] = useState('')
@@ -451,10 +454,10 @@ function StudentDirectory() {
     } catch (cause) { setMessage(displayError(cause)) } finally { event.target.value = '' }
   }
   return <>
-    <PageHeading eyebrow="STUDENT RECORDS" title="Student directory" description="Search, maintain and export current student records." actions={<button className="button secondary" onClick={exportCsv}>↓ Export CSV</button>} />
+    <PageHeading eyebrow="STUDENT RECORDS" title="Student directory" description={canEdit ? 'Search, maintain and export current student records.' : 'Search and export student records for your school.'} actions={<button className="button secondary" onClick={exportCsv}>↓ Export CSV</button>} />
     {message && <Notice tone={/added|updated|imported/.test(message) ? 'success' : 'error'}>{message}</Notice>}
     {error && <Notice tone="error">{error}</Notice>}
-    <section className="panel student-form-panel">
+    {canEdit && <section className="panel student-form-panel">
       <PanelHeading title={editing ? 'Edit student' : 'Add a student'} subtitle={editing ? 'Update student details below.' : 'Admission number is assigned automatically when saved.'} />
       <form className="form-grid student-form" onSubmit={saveStudent}>
         <Field label="Student name"><input required value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} /></Field>
@@ -469,21 +472,21 @@ function StudentDirectory() {
         {editing && <Field label="Status"><select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}><option value="active">Active</option><option value="inactive">Inactive</option></select></Field>}
         <div className="form-actions span-2"><button className="button primary" disabled={busy}>{busy ? 'Saving…' : editing ? 'Save changes' : 'Add student'}</button>{editing && <button className="button secondary" type="button" onClick={() => { setEditing(''); setForm(emptyForm) }}>Cancel</button>}</div>
       </form>
-    </section>
+    </section>}
     <section className="panel table-panel">
       <div className="toolbar">
         <PanelHeading title="Students" subtitle={`${filtered.length} shown`} />
         <div className="toolbar-actions">
-          <label className="button secondary file-button">↑ Import CSV<input type="file" accept=".csv,text/csv" onChange={importCsv} /></label>
+          {canEdit && <label className="button secondary file-button">↑ Import CSV<input type="file" accept=".csv,text/csv" onChange={importCsv} /></label>}
           <input className="search-input" placeholder="Search name, admission no…" value={query} onChange={(e) => setQuery(e.target.value)} />
           <select aria-label="Filter by class" value={classFilter} onChange={(e) => setClassFilter(e.target.value)}><option value="">All classes</option>{data?.classes.map((room) => <option key={room.id} value={room.id}>{classLabel(room)}</option>)}</select>
           <input aria-label="Filter by village" placeholder="Filter village" value={villageFilter} onChange={(e) => setVillageFilter(e.target.value)} />
         </div>
       </div>
-      {!data ? <LoadingLine /> : filtered.length ? <div className="table-scroll"><table><thead><tr><th>Admission no.</th><th>Student</th><th>Class</th><th>Parent phone</th><th>Village</th><th>Status</th><th /></tr></thead>
+      {!data ? <LoadingLine /> : filtered.length ? <div className="table-scroll"><table><thead><tr><th>Admission no.</th><th>Student</th><th>Class</th><th>Parent phone</th><th>Village</th><th>Status</th>{canEdit && <th />}</tr></thead>
         <tbody>{filtered.map((student) => <tr key={student.id}><td className="mono">{student.admission_no}</td><td><strong>{student.full_name}</strong><small className="table-sub">{student.father_name ? `S/o ${student.father_name}` : '—'}</small></td>
           <td>{student.classes ? classLabel(student.classes) : '—'}</td><td>{student.parent_phone || '—'}</td><td>{student.village_address || '—'}</td>
-          <td><span className={`status-pill ${student.status === 'active' ? 'good' : 'muted-pill'}`}>{student.status}</span></td><td><button className="text-button" onClick={() => editStudent(student)}>Edit</button></td></tr>)}</tbody></table></div>
+          <td><span className={`status-pill ${student.status === 'active' ? 'good' : 'muted-pill'}`}>{student.status}</span></td>{canEdit && <td><button className="text-button" onClick={() => editStudent(student)}>Edit</button></td>}</tr>)}</tbody></table></div>
         : <EmptyState title="No students found" detail="Try changing your filters or add a new student." />}
     </section>
   </>
@@ -538,7 +541,7 @@ function StudentAttendance({ profile }) {
       <Field label="Class"><select value={data?.selected || classId} onChange={(e) => { setClassId(e.target.value); setStatusOverrides({}) }}>{data?.classes.filter((room) => staffRoles.includes(profile.role) || room.class_teacher_id === profile.id).map((room) => <option key={room.id} value={room.id}>{classLabel(room)}</option>)}</select></Field>
       <Field label="Attendance date"><input type="date" value={date} onChange={(e) => { setDate(e.target.value); setStatusOverrides({}) }} /></Field>
       <Field label="Summary month"><input type="month" value={month} onChange={(e) => setMonth(e.target.value)} /></Field>
-      {staffRoles.includes(profile.role) && <button className="button primary" disabled={busy || !data?.students.length} onClick={() => saveRows(data.students.map((item) => item.id), 'present')}>✓ Mark all present</button>}
+      {(staffRoles.includes(profile.role) || profile.role === 'teacher') && <button className="button primary" disabled={busy || restricted || !data?.students.length} onClick={() => saveRows(data.students.map((item) => item.id), 'present')}>✓ Mark all present</button>}
       {profile.role === 'teacher' && <span className="helper-text inline-helper">You can take attendance for your assigned class.</span>}
     </section>
     {restricted && <Notice tone="error">This class is not assigned to your teacher profile.</Notice>}
