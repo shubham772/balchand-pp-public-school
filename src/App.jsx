@@ -1,6 +1,9 @@
-import { useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
 import { monthRange, supabase, todayISO } from './lib/supabase'
 import './App.css'
+
+const PublicSite = lazy(() => import('./PublicSite'))
+const PublicCms = lazy(() => import('./PublicCms'))
 
 const staffRoles = ['admin', 'principal']
 const attendanceStatuses = ['present', 'absent', 'late', 'leave']
@@ -19,13 +22,16 @@ const academicYearFor = (month) => {
 const academicYearStart = (month) => `${Number(month.slice(0, 4)) - (Number(month.slice(5, 7)) < 4 ? 1 : 0)}-04-01`
 
 function App() {
+  const path = window.location.pathname.replace(/\/+$/, '') || '/'
+  const isDashboard = path === '/dashboard' || path.startsWith('/dashboard/')
+  const isLogin = path === '/login'
   const [session, setSession] = useState(null)
   const [profile, setProfile] = useState(null)
   const [loading, setLoading] = useState(true)
   const [authError, setAuthError] = useState('')
 
   useEffect(() => {
-    if (!supabase) return undefined
+    if (!supabase || (!isDashboard && !isLogin)) return undefined
     let active = true
     supabase.auth.getSession().then(({ data, error }) => {
       if (error) setAuthError(displayError(error))
@@ -43,10 +49,10 @@ function App() {
       active = false
       listener.subscription.unsubscribe()
     }
-  }, [])
+  }, [isDashboard, isLogin])
 
   useEffect(() => {
-    if (!supabase || !session?.user?.id) return
+    if ((!isDashboard && !isLogin) || !supabase || !session?.user?.id) return
     let active = true
     supabase.from('profiles').select('id, full_name, role, is_active')
       .eq('id', session.user.id).maybeSingle()
@@ -63,7 +69,24 @@ function App() {
         setLoading(false)
       })
     return () => { active = false }
-  }, [session])
+  }, [isDashboard, isLogin, session])
+
+  useEffect(() => {
+      if (isLogin && session && profile) window.location.replace('/dashboard')
+  }, [isLogin, session, profile])
+
+  if (!isDashboard && !isLogin) return <Suspense fallback={<main className="loading-screen">Loading school website…</main>}><PublicSite path={path} supabase={supabase} /></Suspense>
+
+  if (isLogin) {
+      if (supabase && loading) return <main className="loading-screen">Checking staff session…</main>
+      if (session && profile) return <main className="loading-screen">Opening school workspace…</main>
+      return <Login error={!supabase ? 'Staff sign-in is unavailable until Supabase is configured.' : authError} onLogin={async (email, password) => {
+        if (!supabase) return
+        setAuthError('')
+        const { error } = await supabase.auth.signInWithPassword({ email, password })
+        if (error) setAuthError(displayError(error))
+      }} />
+  }
 
   if (!supabase) return <SetupNotice />
   if (loading) return <main className="loading-screen">Loading school workspace…</main>
@@ -75,10 +98,10 @@ function App() {
     }} />
   }
 
-  const path = window.location.pathname.replace(/\/+$/, '') || '/dashboard'
   const invoiceMatch = path.match(/^\/dashboard\/fees\/invoice\/([^/]+)$/)
   const page = invoiceMatch ? 'fee-invoice'
-    : path === '/dashboard/fees/schedule' ? 'fee-schedule'
+      : path === '/dashboard/cms' ? 'cms'
+        : path === '/dashboard/fees/schedule' ? 'fee-schedule'
       : path === '/dashboard/fees/payments' ? 'fee-payments'
         : path.endsWith('/staff') ? 'staff'
     : path.endsWith('/students') && path.includes('/attendance/') ? 'student-attendance'
@@ -86,7 +109,7 @@ function App() {
         : path.endsWith('/students') ? 'students' : 'home'
   const canManage = staffRoles.includes(profile.role)
   const isFeePage = page.startsWith('fee-')
-  const allowed = page !== 'staff' && !isFeePage || canManage
+  const allowed = page !== 'staff' && !isFeePage && page !== 'cms' || canManage
 
   return (
     <div className="app-shell">
@@ -98,6 +121,7 @@ function App() {
         <div className="nav-label">WORKSPACE</div>
         <nav className="side-nav">
           <NavLink href="/dashboard" active={page === 'home'}>Overview</NavLink>
+          {canManage && <NavLink href="/dashboard/cms" active={page === 'cms'}>Public website CMS</NavLink>}
           {canManage && <NavLink href="/dashboard/staff" active={page === 'staff'}>Staff & teachers</NavLink>}
           <NavLink href="/dashboard/students" active={page === 'students'}>Student directory</NavLink>
           {canManage && <>
@@ -117,8 +141,9 @@ function App() {
         </div>
       </aside>
       <main className="main-content">
-        {!allowed ? <Notice tone="error">Only admin and principal accounts can access finance and staff management.</Notice>
-          : page === 'staff' ? <StaffManager profile={profile} />
+        {!allowed ? <Notice tone="error">Only admin and principal accounts can access finance, staff management, and the website CMS.</Notice>
+          : page === 'cms' ? <Suspense fallback={<div className="loading-line">Loading website CMS…</div>}><PublicCms supabase={supabase} /></Suspense>
+            : page === 'staff' ? <StaffManager profile={profile} />
             : page === 'students' ? <StudentDirectory />
               : page === 'student-attendance' ? <StudentAttendance profile={profile} />
                 : page === 'teacher-attendance' ? <TeacherAttendance profile={profile} />
